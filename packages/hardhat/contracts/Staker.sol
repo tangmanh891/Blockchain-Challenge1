@@ -7,19 +7,71 @@ import "./ExampleExternalContract.sol";
 contract Staker {
     ExampleExternalContract public exampleExternalContract;
 
+    mapping(address => uint256) public balances;
+
+    uint256 public constant threshold = 1 ether;
+
+    uint256 public deadline = block.timestamp + 72 hours;
+
+    bool public openForWithdraw;
+
+    event Stake(address indexed staker, uint256 amount);
+
     constructor(address exampleExternalContractAddress) {
         exampleExternalContract = ExampleExternalContract(exampleExternalContractAddress);
     }
 
-    // Collect funds in a payable `stake()` function and track individual `balances` with a mapping:
-    // (Make sure to add a `Stake(address,uint256)` event and emit it for the frontend `All Stakings` tab to display)
+    // Modifier: kiểm tra ExampleExternalContract chưa complete
+    modifier notCompleted() {
+        require(!exampleExternalContract.completed(), "Already completed");
+        _;
+    }
 
-    // After some `deadline` allow anyone to call an `execute()` function
-    // If the deadline has passed and the threshold is met, it should call `exampleExternalContract.complete{value: address(this).balance}()`
+    // Hàm stake() - cho phép users gửi ETH
+    function stake() public payable {
+        require(block.timestamp < deadline, "Deadline has passed");
+        balances[msg.sender] += msg.value;
+        emit Stake(msg.sender, msg.value);
+    }
 
-    // If the `threshold` was not met, allow everyone to call a `withdraw()` function to withdraw their balance
+    // Hàm execute() - chỉ gọi được sau deadline
+    function execute() public notCompleted {
+        require(block.timestamp >= deadline, "Deadline not reached");
 
-    // Add a `timeLeft()` view function that returns the time left before the deadline for the frontend
+        if (address(this).balance >= threshold) {
+            // Đạt threshold → gửi ETH đến ExampleExternalContract
+            exampleExternalContract.complete{value: address(this).balance}();
+        } else {
+            // Không đạt threshold → mở cho phép withdraw
+            openForWithdraw = true;
+        }
+    }
 
-    // Add the `receive()` special function that receives eth and calls stake()
+    // Hàm withdraw() - cho phép users rút ETH nếu không đạt threshold
+    function withdraw() public notCompleted {
+        require(openForWithdraw, "Not open for withdraw");
+
+        uint256 userBalance = balances[msg.sender];
+        require(userBalance > 0, "No balance to withdraw");
+
+        // Reset balance trước khi gửi (tránh reentrancy attack)
+        balances[msg.sender] = 0;
+
+        // Gửi ETH về cho user
+        (bool success, ) = msg.sender.call{value: userBalance}("");
+        require(success, "Withdraw failed");
+    }
+
+    // Trả về thời gian còn lại trước deadline
+    function timeLeft() public view returns (uint256) {
+        if (block.timestamp >= deadline) {
+            return 0;
+        }
+        return deadline - block.timestamp;
+    }
+
+    // Hàm receive() - nhận ETH trực tiếp và gọi stake()
+    receive() external payable {
+        stake();
+    }
 }
